@@ -1,0 +1,36 @@
+{
+  "name": "Ignav for Rust",
+  "description": "Typed Rust client guides for airport lookups, flight search, 31-day fare calendars, airline booking links, and error handling with the Ignav API.",
+  "theme": {
+    "primaryLight": "#1847CE",
+    "primaryDark": "#9CB6FF"
+  },
+  "sidebar": [
+    {
+      "group": "Getting started",
+      "pages": [
+        {
+          "title": "Quickstart",
+          "href": "/"
+        }
+      ]
+    },
+    {
+      "group": "Guides",
+      "pages": [
+        {
+          "title": "Search & fare calendars",
+          "href": "/search-and-calendars"
+        },
+        {
+          "title": "Booking links",
+          "href": "/booking-links"
+        },
+        {
+          "title": "Error handling",
+          "href": "/error-handling"
+        }
+      ]
+    }
+  ]
+}

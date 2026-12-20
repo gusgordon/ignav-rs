@@ -1,0 +1,84 @@
+---
+title: "Booking links"
+description: "Retrieve airline-direct and optional third-party checkout links using ignav_id or manual flight details in Rust."
+---
+
+Once a traveler picks an itinerary, call `client.booking_links` (`POST /api/fares/booking-links`) to retrieve external booking URLs. Ignav does not issue tickets; travelers finish checkout on the airline or booking partner site. See the [Ignav booking links guide](https://ignav.com/docs/booking-links) for full behavioral details.
+
+## Preferred flow: lookup by `ignav_id`
+
+Pass the opaque `ignav_id` returned from `one_way`, `round_trip`, or `search` using the same Ignav account. By default, booking link lookups inherit the search's `allow_third_party` setting (airline-direct only unless opted in). Set `allow_third_party: Some(true)` on `BookingLinksRequest` to also include third-party agency links when available.
+
+`client.booking_links` returns `BookingLinksResponse`, an enum covering both response shapes in the [Ignav API reference](https://ignav.com/docs/api-reference):
+
+- `BookingLinksResponse::Standard` — for `one_way`, `round_trip`, and manual lookups (each option lists `legs: Vec<BookingLegDirection>` such as `[Outbound]` or `[Outbound, Inbound]`).
+- `BookingLinksResponse::Search` — for `search` multi-leg lookups (each option lists zero-based `leg_indexes: Vec<usize>`).
+
+```rust
+use ignav::{
+    BookingLinkSpecificity, BookingLinksRequest, BookingLinksResponse, IgnavClient,
+};
+
+fn print_booking_options(client: &IgnavClient, ignav_id: &str) -> Result<(), ignav::IgnavError> {
+    let req = BookingLinksRequest {
+        allow_third_party: Some(false),
+        ..BookingLinksRequest::by_id(ignav_id)
+    };
+
+    let response = client.booking_links(&req)?;
+
+    match &response {
+        BookingLinksResponse::Standard(std_resp) => {
+            for option in &std_resp.booking_options {
+                println!("Covers directions: {:?}", option.legs);
+                for link in &option.links {
+                    let kind = match link.specificity {
+                        Some(BookingLinkSpecificity::ExactFlight) => "exact flight",
+                        Some(BookingLinkSpecificity::SearchResults) => "search results",
+                        None => "unspecified",
+                    };
+                    println!("  {} ({kind}): {}", link.provider_name, link.url);
+                }
+            }
+        }
+        BookingLinksResponse::Search(search_resp) => {
+            for option in &search_resp.booking_options {
+                println!("Covers leg indexes: {:?}", option.leg_indexes);
+                for link in &option.links {
+                    println!("  {}: {}", link.provider_name, link.url);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+```
+
+If you only need a flat list of links regardless of trip type, call `response.all_links()`.
+
+## Manual lookup by flight number
+
+When you already know the route, dates, carrier codes, and flight numbers without running a fare search first, use `BookingLinksRequest::manual_one_way` or `BookingLinksRequest::manual_round_trip`:
+
+```rust
+use ignav::{BookingLinksRequest, IgnavClient, PriceStatus};
+
+fn manual_lookup(client: &IgnavClient) -> Result<(), ignav::IgnavError> {
+    let req = BookingLinksRequest::manual_one_way("SFO", "JFK", "2027-02-18", "UA", "512");
+    let response = client.booking_links(&req)?;
+
+    if response.price().status == PriceStatus::Unverified && response.price().amount == 0.0 {
+        println!("Price unverified — confirm current fare and seat availability on the airline site.");
+    }
+    for link in response.all_links() {
+        println!("{} -> {}", link.provider_name, link.url);
+    }
+    Ok(())
+}
+```
+
+Manual lookups can return a placeholder itinerary with `price.amount == 0.0`, `price.status == PriceStatus::Unverified`, and empty `segments`. Never display a `0.0` unverified placeholder as a free fare.
+
+## Handling `404 itinerary_not_found`
+
+If no usable booking links exist for an itinerary (or if an `ignav_id` has expired), the API returns HTTP `404` with code `"itinerary_not_found"` and consumes no request credit. Check `err.code() == Some("itinerary_not_found")` to prompt a fresh search or hide the checkout button.

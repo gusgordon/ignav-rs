@@ -1,0 +1,119 @@
+---
+title: "Flight search in Rust"
+description: "Install the ignav crate, resolve airport codes, and run typed one-way and round-trip flight searches with the Ignav REST API."
+---
+
+The `ignav` Rust crate is a minimal, synchronous client for the [Ignav Flight Prices & Booking Links API](https://ignav.com). It uses `serde`, `serde_json`, and `ureq` (with rustls) to cover every endpoint in the [Ignav API reference](https://ignav.com/docs/api-reference) — including airport lookup, one-way, round-trip, multi-city/open-jaw search, 31-day fare calendars, and external booking links.
+
+## Installation
+
+Add `ignav` to your project's `Cargo.toml`:
+
+```toml
+[dependencies]
+ignav = { git = "https://github.com/gusgordon/ignav-rs", tag = "v0.1.0" }
+```
+
+Create a free Ignav account and verify your email following the [Ignav quickstart](https://ignav.com/docs/quickstart). Your first 1,000 successful requests are included free without a credit card; additional usage follows [graduated pricing](https://ignav.com/pricing).
+
+Export your key in the server or CLI environment:
+
+```sh
+export IGNAV_API_KEY="your_api_key"
+```
+
+## Check liveness without an API key
+
+`GET /api/health` is public, unauthenticated, and unmetered:
+
+```rust
+use ignav::IgnavClient;
+
+fn main() -> Result<(), ignav::IgnavError> {
+    let health = IgnavClient::unauthenticated().health()?;
+    println!("API ok={} release={}", health.ok, health.release);
+    Ok(())
+}
+```
+
+## Resolve airports and search one-way flights
+
+Airport lookup resolves city names, airport names, or codes to concrete 3-letter IATA airport codes. Fare searches accept both concrete airport codes (`SFO`, `JFK`) and metro codes (`NYC`, `LON`).
+
+```rust
+use ignav::{CabinClass, IgnavClient, OneWayRequest, TimeRange};
+
+fn main() -> Result<(), ignav::IgnavError> {
+    let client = IgnavClient::from_env()?;
+
+    // Resolve concrete airport codes
+    let matches = client.search_airports("san fran", Some(5))?;
+    for airport in &matches {
+        println!("{} — {} ({}, {})", airport.code, airport.name, airport.city, airport.country);
+    }
+
+    // Search nonstop morning flights for 2 adults with carry-on bags
+    let req = OneWayRequest {
+        adults: Some(2),
+        cabin_class: Some(CabinClass::Economy),
+        max_stops: Some(0),
+        carry_on_bags: Some(2),
+        departure_time_range: Some(TimeRange {
+            earliest_hour: Some(6),
+            latest_hour: Some(11),
+            ..TimeRange::default()
+        }),
+        ..OneWayRequest::new("SFO", "JFK", "2027-02-18")
+    };
+
+    let response = client.one_way(&req)?;
+    println!("Observed at: {:?}", response.observed_at);
+
+    for itin in response.itineraries.iter().take(5) {
+        let stops = itin.outbound.segments.len().saturating_sub(1);
+        println!(
+            "{} {:.2} ({:?}) | {} stop(s) | ignav_id={}",
+            itin.price.currency, itin.price.amount, itin.price.status, stops, itin.ignav_id
+        );
+    }
+    Ok(())
+}
+```
+
+## Round-trip search
+
+Use `RoundTripRequest` when you need both outbound and return legs priced together as a single trip:
+
+```rust
+use ignav::{IgnavClient, RoundTripRequest};
+
+fn search_round_trip(client: &IgnavClient) -> Result<(), ignav::IgnavError> {
+    let req = RoundTripRequest {
+        max_stops: Some(1),
+        market: Some("US".to_owned()),
+        ..RoundTripRequest::new("SFO", "LHR", "2027-02-18", "2027-02-25")
+    };
+
+    let response = client.round_trip(&req)?;
+    for itin in &response.itineraries {
+        let out_carrier = itin.outbound.carrier.as_deref().unwrap_or("?");
+        let in_carrier = itin
+            .inbound
+            .as_ref()
+            .and_then(|leg| leg.carrier.as_deref())
+            .unwrap_or("?");
+        println!(
+            "{} {:.2}: out={} in={} (id={})",
+            itin.price.currency, itin.price.amount, out_carrier, in_carrier, itin.ignav_id
+        );
+    }
+    Ok(())
+}
+```
+
+## Next steps
+
+- [Search & fare calendars](/search-and-calendars) — multi-city/open-jaw legs, baggage pricing, and 31-day date windows.
+- [Booking links](/booking-links) — hand off an `ignav_id` for airline-direct or optional OTA checkout links.
+- [Error handling](/error-handling) — typed error inspection, retry rules, and offline testing.
+- Browse the full [Rustdoc API reference](https://gusgordon.github.io/ignav-rs/).

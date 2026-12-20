@@ -1,0 +1,110 @@
+---
+title: "Search & fare calendars"
+description: "Compare up to 31 departure dates in one request with cheapest-dates, and build open-jaw or multi-city searches in Rust."
+---
+
+When travelers have flexible dates or complex multi-leg itineraries, combine Ignav's [cheapest-dates endpoint](https://ignav.com/docs/cheapest-dates) with flexible multi-leg search (`POST /api/fares/search`).
+
+## Compare up to 31 departure dates
+
+One call to `client.cheapest_dates` checks an inclusive window of 1 to 31 departure dates and counts as a single [metered request](https://ignav.com/pricing). Omit `stay_days` for one-way calendars, or set `stay_days` (`0..=365`) for round-trip calendars.
+
+Each returned date has `status`:
+- `CheapestDateStatus::Priced`: includes an estimated whole-trip `price` (`status: PriceStatus::Unverified`).
+- `CheapestDateStatus::NoPrice`: checked and returned no qualifying quote (`price` is `None`).
+
+```rust
+use ignav::{
+    CheapestDateStatus, CheapestDatesRequest, IgnavClient, RoundTripRequest,
+};
+
+fn find_cheapest_week(client: &IgnavClient) -> Result<(), ignav::IgnavError> {
+    let calendar_req = CheapestDatesRequest {
+        stay_days: Some(7),
+        adults: Some(2),
+        carry_on_bags: Some(2),
+        checked_bags: Some(1),
+        max_stops: Some(1),
+        ..CheapestDatesRequest::new("NYC", "LON", "2027-03-01", "2027-03-21")
+    };
+
+    let calendar = client.cheapest_dates(&calendar_req)?;
+
+    let best = calendar
+        .dates
+        .iter()
+        .filter(|d| d.status == CheapestDateStatus::Priced)
+        .min_by(|a, b| {
+            let pa = a.price.as_ref().map(|p| p.amount).unwrap_or(f64::INFINITY);
+            let pb = b.price.as_ref().map(|p| p.amount).unwrap_or(f64::INFINITY);
+            pa.total_cmp(&pb)
+        });
+
+    if let Some(day) = best {
+        let price = day.price.as_ref().unwrap();
+        let return_date = day.return_date.as_deref().unwrap();
+        println!(
+            "Lowest estimated fare: {} -> {} at {} {:.2}",
+            day.departure_date, return_date, price.currency, price.amount
+        );
+
+        // Run an exact round-trip search with identical bag counts to get flight details and ignav_id
+        let exact = client.round_trip(&RoundTripRequest {
+            adults: Some(2),
+            carry_on_bags: Some(2),
+            checked_bags: Some(1),
+            max_stops: Some(1),
+            ..RoundTripRequest::new("NYC", "LON", &day.departure_date, return_date)
+        })?;
+        println!("Exact search returned {} itineraries", exact.itineraries.len());
+    }
+    Ok(())
+}
+```
+
+Keep `carry_on_bags` and `checked_bags` identical between calendar and exact searches so bag fee estimates stay comparable. Note that `airlines_include`, `airlines_exclude`, `allow_mixed_carriers`, and `allow_third_party` are only supported on exact searches, not `cheapest_dates`.
+
+## Multi-city and open-jaw search
+
+Use `client.search` (`POST /api/fares/search`) for 1 to 4 ordered chronological legs. Per-leg `max_stops` and `departure_time_range` override top-level defaults:
+
+```rust
+use ignav::{FareSearchRequest, IgnavClient, SearchLegInput, TimeRange};
+
+fn search_open_jaw(client: &IgnavClient) -> Result<(), ignav::IgnavError> {
+    let req = FareSearchRequest {
+        adults: Some(1),
+        allow_mixed_carriers: Some(false),
+        ..FareSearchRequest::from_legs(vec![
+            SearchLegInput {
+                departure_time_range: Some(TimeRange {
+                    earliest_hour: Some(7),
+                    latest_hour: Some(14),
+                    ..TimeRange::default()
+                }),
+                ..SearchLegInput::new("SFO", "JFK", "2027-02-18")
+            },
+            SearchLegInput {
+                max_stops: Some(0),
+                ..SearchLegInput::new("BOS", "SFO", "2027-02-25")
+            },
+        ])
+    };
+
+    let res = client.search(&req)?;
+    for itin in &res.itineraries {
+        println!(
+            "{} {:.2} across {} legs (id={:?})",
+            itin.price.currency,
+            itin.price.amount,
+            itin.legs.len(),
+            itin.ignav_id
+        );
+    }
+    Ok(())
+}
+```
+
+## Baggage pricing metadata
+
+When `carry_on_bags` or `checked_bags` is greater than zero, exact search responses attach `baggage_pricing` with your requested party totals and one of three statuses (`Estimated`, `ReportedIncluded`, or `Unknown`). Always verify seller baggage fees before checkout when `status` is `Unknown`. See the [Ignav API reference](https://ignav.com/docs/api-reference) for full field semantics.
